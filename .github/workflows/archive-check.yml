@@ -5,7 +5,7 @@ permissions: {}
 jobs:
   verify:
     if: github.repository == 'prgrmr25/prickle-ios-ui-tests' && github.actor_id == '11998366' && github.ref == 'refs/heads/main' && github.run_attempt == 1
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 8
     steps:
       - name: Load the verifier at the dispatched revision
