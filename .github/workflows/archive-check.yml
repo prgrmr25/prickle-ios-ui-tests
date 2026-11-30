@@ -1,0 +1,25 @@
+name: Check signed iOS archive
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'prgrmr25/prickle-ios-ui-tests' && github.actor_id == '11998366' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - name: Load the verifier at the dispatched revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          curl --proto '=https' --tlsv1.2 --silent --fail --retry 2 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/ci/device_archive.py" -o "$RUNNER_TEMP/device_archive.py"
+      - name: Verify the signed device archive
+        env:
+          DEVICE_ARCHIVE_INPUT: ${{ secrets.DEVICE_ARCHIVE_INPUT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 "$RUNNER_TEMP/device_archive.py"
