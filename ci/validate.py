@@ -73,8 +73,23 @@ TESTS = {
     "blank": "testEmptyNameUsesProfile",
     "profile": "testChooseProfileName",
 }
-STAGES = ("fixture", "simulator", "hostbinary", "runtimebinary", "runnerbinary", "testbinary",
+STAGES = ("fixture", "simulator", "toolchain", "compilerprobe", "appbuild", "appinstall", "applaunch", "harness",
+          "hostbinary", "runtimebinary", "runnerbinary", "testbinary",
           "compile", "launch", *TESTS)
+PREREQUISITES = {
+    "toolchain":"Simulator build tools", "compilerprobe":"Start compiler and worker tools", "appbuild":"Build the test application",
+    "appinstall":"Install the test application", "applaunch":"Launch the test application",
+    "harness":"Build the independent XCTest target", "duplicate":"Unique build outputs",
+    "metadata":"Read bundle metadata", "metal":"Metal toolchain", "osruntime":"Runtime compatibility",
+    "device_support":"Simulator compatibility", "sandbox":"Build script access",
+    "remote":"Resolve external build inputs", "toolset":"Managed runtime for build tools",
+    "plist_build":"Process application metadata", "entrypoint":"Resolve module entry points",
+    "aot_link":"Link static libraries", "exec_interruption":"Build worker completion",
+    "disk":"Runner disk availability", "destination":"Simulator destination",
+    "target":"Test scheme selection", "launch":"Test runner startup",
+    "signing":"Simulator signing", "link":"Native linker", "tool":"Execute native build tools",
+    "native":"Native compiler"
+}
 
 
 def read_text(path):
@@ -117,10 +132,18 @@ def has_binary(bundle):
 def summarize(root, env, states):
     result = root / "result"
     xcresult = result / "test.xcresult"
-    states["simulator"] = "pass" if (result / "xcode-private.log").is_file() else "fail"
+    stage = read_text(result / "standalone-stage.txt").strip()
+    states["simulator"] = "pass" if stage or (result / "xcode-private.log").is_file() else "fail"
     if states["simulator"] != "pass":
         return
-    logs = read_text(result / "xcode-private.log")
+    phase_progress = ("checking-toolchain","probing-compiler","building-game","installing-game","launching-game","building-test-target","running-native-tests","tests-ran")
+    if stage in phase_progress:
+        progress = phase_progress.index(stage)
+        for index, key in enumerate(("toolchain", "compilerprobe", "appbuild", "appinstall", "applaunch", "harness")):
+            if progress >= index:
+                states[key] = "pass" if progress > index else "fail"
+    log_names = ("xcode-private.log","game-build-private.log","test-build-private.log","install-private.log","launch-private.log")
+    logs = "\n".join(read_text(result / name) for name in log_names)
     summary = read_text(result / "summary.json")
     if xcresult.is_dir():
         tree = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(xcresult)],
@@ -143,25 +166,34 @@ def summarize(root, env, states):
               and len(totals.get("testFailures",[])) == int(totals.get("failedTests",0))):
             states[key] = "pass"
     executed = any(states[k] != "skip" for k in TESTS)
-    products = result / "derived" / "Build" / "Products"
-    apps = list(products.glob("*/*.app"))
-    for stage, bundles in {
+    game_products = result / ("game-derived" if stage else "derived") / "Build" / "Products"
+    test_products = result / ("harness-derived" if stage else "derived") / "Build" / "Products"
+    apps = list(game_products.glob("*/*.app"))
+    for product, bundles in {
         "hostbinary": [p for p in apps if not p.name.endswith("-Runner.app")],
-        "runnerbinary": [p for p in apps if p.name.endswith("-Runner.app")],
-        "runtimebinary": list(products.glob("*/UnityFramework.framework")) + list(products.glob("*/*.app/Frameworks/UnityFramework.framework")),
-        "testbinary": list(products.glob("*/*.app/PlugIns/*.xctest")) + list(products.glob("*/*.xctest")),
+        "runnerbinary": list(test_products.glob("*/*-Runner.app")),
+        "runtimebinary": list(game_products.glob("*/UnityFramework.framework")) + list(game_products.glob("*/*.app/Frameworks/UnityFramework.framework")),
+        "testbinary": list(test_products.glob("*/*.app/PlugIns/*.xctest")) + list(test_products.glob("*/*.xctest")),
     }.items():
-        states[stage] = "pass" if any(has_binary(p) for p in bundles) else "fail"
+        if (stage in phase_progress and phase_progress.index(stage) < phase_progress.index("building-test-target")
+                and product in ("testbinary", "runnerbinary")):
+            continue
+        states[product] = "pass" if any(has_binary(p) for p in bundles) else "fail"
     built = all(states[key]=="pass" for key in ("hostbinary","runtimebinary","runnerbinary","testbinary"))
     states["compile"] = "pass" if executed or built else "fail"
     if not executed:
         if built:
             states["launch"] = "fail"
         build_result = ""
-        if xcresult.is_dir():
-            issues = subprocess.run(["xcrun", "xcresulttool", "get", "build-results", "--path", str(xcresult)],
-                                    env=env, check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            build_result = issues.stdout.decode("utf-8", errors="replace")
+        for bundle in (xcresult, result/"game-build.xcresult", result/"harness-build.xcresult"):
+            if bundle.is_dir():
+                issues = subprocess.run(["xcrun", "xcresulttool", "get", "build-results", "--path", str(bundle)],
+                                        env=env, check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                if issues.returncode == 0:
+                    try:
+                        build_result += json.dumps(json.loads(issues.stdout).get("errors", []))
+                    except ValueError:
+                        pass
         lower = (logs + summary + build_result).lower()
         # Codes describe common public toolchain checks. Never copy compiler
         # output, filesystem paths or application identifiers into CI output.
@@ -182,6 +214,18 @@ def summarize(root, env, states):
             "testobjc": ("no visible @interface", "use of undeclared identifier", "call to undeclared", "incompatible type", "no known instance method", "does not have a member"),
             "phase": ("phasescriptexecution failed", "script phase failed", "script returned non-zero"),
             "disk": ("no space left", "disk is full"),
+            "duplicate": ("multiple commands produce","duplicate symbol","duplicate output file"),
+            "metadata": ("failed to read plist","could not read data from","property list error","not a valid info.plist"),
+            "metal": ("metal toolchain","failed to build metal","unable to find utility metal","cannot execute tool 'metal'"),
+            "osruntime": ("incompatible with","minimumosversion","runtime profile not found","minimum deployment target", "supported platform"),
+            "device_support": ("does not support the required architectures","does not support any of its architectures","devicefamily","missing a compatible architecture","supported device families"),
+            "sandbox": ("sandbox:","sandbox denial","sandbox violation","deny(1) file"),
+            "remote": ("could not resolve package","failed to resolve package dependencies","could not connect to","the internet connection appears to be offline"),
+            "toolset": ("a compatible .net sdk","required library libhost","unable to load hostpolicy","failed to initialize coreclr","compatible framework version"),
+            "plist_build": ("processinfoplistfile","builtin-infoplistutility","error validating the info.plist","infoplist.strings"),
+            "entrypoint": ("missing main","_main, referenced from","undefined symbol: _main","undefined symbol: _unity","could not build module","could not build objective-c module"),
+            "aot_link": ("static library","archive member","malformed","found architecture","unexpected tbd","linker input file"),
+            "exec_interruption": ("killed: 9","signal: killed","signal 9","out of memory","signal 6","internal compiler error","segmentation fault","bus error"),
             "destination": ("unable to find a destination", "could not find devices", "ineligible destinations"),
             "target": ("not configured for running", "not a member of", "not a test", "not a valid test"),
             "launch": ("failed to launch", "failed to install", "early unexpected exit", "test runner never"),
@@ -208,6 +252,10 @@ def summarize(root, env, states):
 
 
 def outputs(states):
+    for name, title in PREREQUISITES.items():
+        state = states.get("code_"+name, states.get(name))
+        if state in ("pass", "fail"):
+            print(title + " — " + ("Passed" if state == "pass" else "Failed"))
     file = os.environ.get("GITHUB_OUTPUT")
     if file:
         with open(file, "a", encoding="utf-8") as stream:
