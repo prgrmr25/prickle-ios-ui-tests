@@ -2,9 +2,23 @@
 
 @interface KeyboardTests : XCTestCase
 @property (nonatomic, strong) XCUIApplication *app;
+@property (nonatomic, strong) NSMutableDictionary *checks;
+@property (nonatomic) NSUInteger serial;
 @end
 
 @implementation KeyboardTests
+
+- (void)record:(NSString *)name passed:(BOOL)passed {
+    self.checks[name] = @(passed);
+    self.serial += 1;
+    NSDictionary *snapshot = @{@"prickleNativeCheckpoints": @1, @"test": self.name,
+                               @"serial": @(self.serial), @"checks": self.checks};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
+    XCTAttachment *attachment = [XCTAttachment attachmentWithData:data uniformTypeIdentifier:@"public.json"];
+    attachment.name = @"NativeKeyboardChecks";
+    attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
+    [self addAttachment:attachment];
+}
 
 - (NSDictionary *)dialogState {
     XCUIElement *probe = self.app.staticTexts[@"SyntheticKeyboardProbe"];
@@ -26,6 +40,8 @@
 - (void)setUp {
     [super setUp];
     self.continueAfterFailure = NO;
+    self.checks = [NSMutableDictionary dictionary];
+    self.serial = 0;
 #ifdef KEYBOARD_TEST_APP_IDENTIFIER
     self.app = [[XCUIApplication alloc] initWithBundleIdentifier:KEYBOARD_TEST_APP_IDENTIFIER];
 #else
@@ -33,10 +49,12 @@
 #endif
     self.app.launchArguments = @[@"-AppleLanguages", @"(en)", @"-AppleLocale", @"en_US"];
     [self.app launch];
-    XCTAssertTrue([self waitForState:^BOOL(NSDictionary *s) {
+    BOOL ready = [self waitForState:^BOOL(NSDictionary *s) {
         return [s[@"open"] boolValue] && [s[@"draft"] isEqual:@"Fern"] &&
                [s[@"save"][@"y"] doubleValue] > [s[@"input"][@"y"] doubleValue] + 0.015;
-    } timeout:90], @"Expected the dialog with the synthetic profile name");
+    } timeout:90];
+    [self record:@"dialog_ready" passed:ready];
+    XCTAssertTrue(ready, @"Expected the dialog with the synthetic profile name");
 }
 
 - (void)tapDialogControl:(NSString *)key {
@@ -45,35 +63,62 @@
     CGFloat x = [position[@"x"] doubleValue];
     CGFloat y = [position[@"y"] doubleValue];
     XCTAssertTrue(x > 0 && x < 1 && y > 0 && y < 1);
+    NSString *step = [key stringByAppendingString:@"_tap"];
+    [self record:step passed:NO];
     [[self.app coordinateWithNormalizedOffset:CGVectorMake(x, y)] tap];
+    [self record:step passed:YES];
 }
 
 - (void)replaceNameWith:(NSString *)name {
     [self tapDialogControl:@"input"];
     XCUIElement *keyboard = self.app.keyboards.firstMatch;
-    XCTAssertTrue([keyboard waitForExistenceWithTimeout:12]);
-    XCTAssertTrue([self waitForState:^BOOL(NSDictionary *s) {
+    BOOL keyboardShown = [keyboard waitForExistenceWithTimeout:12];
+    [self record:@"system_keyboard" passed:keyboardShown];
+    [self record:@"unity_keyboard" passed:[[self dialogState][@"keyboard"] boolValue]];
+    XCTAssertTrue(keyboardShown, @"Expected the iOS software keyboard");
+    BOOL geometry = [self waitForState:^BOOL(NSDictionary *s) {
         if (![s[@"keyboard"] boolValue]) return NO;
         double input = [s[@"input"][@"y"] doubleValue];
         double save = [s[@"save"][@"y"] doubleValue];
         double profile = [s[@"profile"][@"y"] doubleValue];
         double bottomControl = CGRectGetMinY(self.app.frame) + profile * CGRectGetHeight(self.app.frame);
         return save > input + 0.01 && profile > save + 0.01 && bottomControl < CGRectGetMinY(keyboard.frame);
-    } timeout:12], @"Both choices must stay above the software keyboard");
+    } timeout:12];
+    [self record:@"geometry" passed:geometry];
+    XCTAssertTrue(geometry, @"Both choices must stay above the software keyboard");
+    [self record:@"delete_dispatch" passed:NO];
     [self.app typeText:@"\b\b\b\b\b\b\b\b"];
-    if (name.length > 0) [self.app typeText:name];
-    XCTAssertTrue([self waitForState:^BOOL(NSDictionary *s) {
+    [self record:@"delete_dispatch" passed:YES];
+    BOOL cleared = [self waitForState:^BOOL(NSDictionary *s) { return [s[@"draft"] isEqual:@""]; } timeout:5];
+    [self record:@"prefill_cleared" passed:cleared];
+    XCTAssertTrue(cleared, @"Expected the native editor to clear the prefill");
+    if (name.length > 0) {
+        [self record:@"type_dispatch" passed:NO];
+        [self.app typeText:name];
+        [self record:@"type_dispatch" passed:YES];
+    }
+    BOOL retained = [self waitForState:^BOOL(NSDictionary *s) {
         return [s[@"draft"] isEqual:name];
-    } timeout:5], @"The field should reflect native keyboard input");
+    } timeout:5];
+    [self record:@"draft_retained" passed:retained];
+    XCTAssertTrue(retained, @"The field should reflect native keyboard input");
 }
 
 - (void)expectOneCommit:(NSString *)action withName:(NSString *)name {
-    XCTAssertTrue([self waitForState:^BOOL(NSDictionary *s) {
+    BOOL committed = [self waitForState:^BOOL(NSDictionary *s) {
         return ![s[@"open"] boolValue] && [s[@"count"] integerValue] == 1 &&
                [s[@"action"] isEqual:action] && [s[@"value"] isEqual:name];
-    } timeout:10]);
+    } timeout:10];
+    NSDictionary *end = [self dialogState];
+    [self record:@"closed" passed:end[@"open"] && ![end[@"open"] boolValue]];
+    [self record:@"callback_count" passed:[end[@"count"] integerValue] == 1];
+    [self record:@"callback_action" passed:[end[@"action"] isEqual:action]];
+    [self record:@"callback_value" passed:[end[@"value"] isEqual:name]];
+    XCTAssertTrue(committed, @"Expected one confirmation with the chosen name");
     [NSThread sleepForTimeInterval:0.4];
-    XCTAssertEqual([[self dialogState][@"count"] integerValue], (NSInteger)1);
+    BOOL exactlyOnce = [[self dialogState][@"count"] integerValue] == 1;
+    [self record:@"exactly_once" passed:exactlyOnce];
+    XCTAssertTrue(exactlyOnce);
 }
 
 - (void)testSaveWithKeyboardVisible {
@@ -84,7 +129,9 @@
 
 - (void)testReturnSubmitsName {
     [self replaceNameWith:@"Moss"];
+    [self record:@"return_dispatch" passed:NO];
     [self.app typeText:@"\n"];
+    [self record:@"return_dispatch" passed:YES];
     [self expectOneCommit:@"custom" withName:@"Moss"];
 }
 

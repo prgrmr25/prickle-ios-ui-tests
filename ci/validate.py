@@ -73,6 +73,54 @@ TESTS = {
     "blank": "testEmptyNameUsesProfile",
     "profile": "testChooseProfileName",
 }
+CHECKPOINTS = {
+    "dialog_ready":"Initial dialog", "input_tap":"Tap the text field", "save_tap":"Tap Save",
+    "profile_tap":"Tap the profile choice", "system_keyboard":"iOS software keyboard visible",
+    "unity_keyboard":"Game sees the software keyboard", "geometry":"Controls above keyboard",
+    "delete_dispatch":"Dispatch native Delete", "prefill_cleared":"Clear the prefilled name",
+    "type_dispatch":"Dispatch native typing", "draft_retained":"Retain the entered draft",
+    "return_dispatch":"Dispatch native Return", "closed":"Close dialog", "callback_count":"Single callback",
+    "callback_action":"Chosen action", "callback_value":"Chosen name", "exactly_once":"No duplicate callback",
+}
+
+
+def read_checkpoints(directory):
+    latest = {}
+    for attachment in directory.rglob("*"):
+        if not attachment.is_file() or attachment.is_symlink() or attachment.stat().st_size > 6000:
+            continue
+        try:
+            blob = json.loads(attachment.read_bytes())
+        except (ValueError,UnicodeError):
+            continue
+        if not isinstance(blob,dict) or blob.get("prickleNativeCheckpoints") != 1:
+            continue
+        method = str(blob.get("test",""))
+        name = next((key for key, known in TESTS.items() if known in method),None)
+        serial = blob.get("serial")
+        if name and type(serial) is int and 0 < serial < 100 and serial > latest.get(name,(0,{}))[0]:
+            safe = {k:v for k,v in blob.get("checks",{}).items() if k in CHECKPOINTS and type(v) is bool}
+            latest[name] = serial,safe
+    return {name:r[1] for name,r in latest.items()}
+
+
+def checkpoint_report(bundle, env, directory):
+    if not bundle.is_dir():
+        return {}
+    directory.mkdir()
+    # Xcode exports into the ephemeral private workspace. Only the booleans
+    # carried by our public test's named attachments are read or reported.
+    export = subprocess.run(["xcrun","xcresulttool","export","attachments","--path",str(bundle),
+                             "--output-path",str(directory)],env=env,check=False,
+                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    if export.returncode:
+        return {}
+    checkpoints=read_checkpoints(directory)
+    for test, booleans in checkpoints.items():
+        for k,title in CHECKPOINTS.items():
+            if k in booleans:
+                print(TESTS[test]+" / "+title+" — "+("Passed" if booleans[k] else "Failed"))
+    return checkpoints
 STAGES = ("fixture", "simulator", "toolchain", "compilerprobe", "appbuild", "appinstall", "applaunch", "harness",
           "hostbinary", "runtimebinary", "runnerbinary", "testbinary",
           "compile", "launch", *TESTS)
@@ -285,10 +333,12 @@ def main(states):
             run = subprocess.run(["bash", "run-simulator.sh", str(result)], cwd=fixture, env=env,
                                  check=False, stdout=log, stderr=subprocess.STDOUT)
         summarize(root, env, states)
+        checkpoints = checkpoint_report(result/"test.xcresult", env, root/"checkpoints")
         check(run.returncode == 0)
         report = json.loads((result / "result.json").read_text())
         check(report.get("status") == "passed" and report.get("expectedTests") == 4 and
               report.get("passedTests") == 4 and report.get("failedTests") == 0)
+        check(set(checkpoints)==set(TESTS) and all(data.get("exactly_once") for data in checkpoints.values()))
         for key in STAGES:
             states[key] = "pass"
 
