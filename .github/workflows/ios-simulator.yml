@@ -18,6 +18,7 @@ jobs:
           curl --proto '=https' --tlsv1.2 --silent --fail --retry 2 "$base/ci/validate.py" -o "$RUNNER_TEMP/validate.py"
           curl --proto '=https' --tlsv1.2 --silent --fail --retry 2 "$base/Tests/KeyboardTests.m" -o "$RUNNER_TEMP/KeyboardTests.m"
       - name: Run four native keyboard tests
+        id: native
         shell: bash
         env:
           PRICKLE_TEST_FIXTURE: ${{ secrets.PRICKLE_TEST_FIXTURE }}
@@ -25,3 +26,60 @@ jobs:
           set -euo pipefail
           umask 077
           python3 "$RUNNER_TEMP/validate.py" "$RUNNER_TEMP/KeyboardTests.m"
+      - name: Prepare the test fixture
+        if: always() && (steps.native.outputs.fixture == 'pass' || steps.native.outputs.fixture == 'fail')
+        run: test "${{ steps.native.outputs.fixture }}" = pass
+      - name: Create and boot simulator
+        if: always() && (steps.native.outputs.simulator == 'pass' || steps.native.outputs.simulator == 'fail')
+        run: test "${{ steps.native.outputs.simulator }}" = pass
+      - name: Build and link the test bundle
+        if: always() && (steps.native.outputs.compile == 'pass' || steps.native.outputs.compile == 'fail')
+        run: test "${{ steps.native.outputs.compile }}" = pass
+      - name: Launch and locate the dialog
+        if: always() && (steps.native.outputs.launch == 'pass' || steps.native.outputs.launch == 'fail')
+        run: test "${{ steps.native.outputs.launch }}" = pass
+      - name: Tap Save with keyboard visible
+        if: always() && (steps.native.outputs.save == 'pass' || steps.native.outputs.save == 'fail')
+        run: test "${{ steps.native.outputs.save }}" = pass
+      - name: Submit using keyboard Return
+        if: always() && (steps.native.outputs.return == 'pass' || steps.native.outputs.return == 'fail')
+        run: test "${{ steps.native.outputs.return }}" = pass
+      - name: Use profile from an empty field
+        if: always() && (steps.native.outputs.blank == 'pass' || steps.native.outputs.blank == 'fail')
+        run: test "${{ steps.native.outputs.blank }}" = pass
+      - name: Select the profile name
+        if: always() && (steps.native.outputs.profile == 'pass' || steps.native.outputs.profile == 'fail')
+        run: test "${{ steps.native.outputs.profile }}" = pass
+      - name: Runner disk availability
+        if: always() && steps.native.outputs.reason == 'disk'
+        run: exit 1
+      - name: Simulator destination
+        if: always() && steps.native.outputs.reason == 'destination'
+        run: exit 1
+      - name: Test scheme and target selection
+        if: always() && steps.native.outputs.reason == 'target'
+        run: exit 1
+      - name: Installation and test runner launch
+        if: always() && steps.native.outputs.reason == 'launch'
+        run: exit 1
+      - name: Simulator application signing
+        if: always() && steps.native.outputs.reason == 'signing'
+        run: exit 1
+      - name: Native linking
+        if: always() && steps.native.outputs.reason == 'link'
+        run: exit 1
+      - name: Build tool execution
+        if: always() && steps.native.outputs.reason == 'tool'
+        run: exit 1
+      - name: Native compilation
+        if: always() && steps.native.outputs.reason == 'native'
+        run: exit 1
+      - name: Initial dialog probe
+        if: always() && steps.native.outputs.reason == 'open'
+        run: exit 1
+      - name: Position choices above the keyboard
+        if: always() && steps.native.outputs.reason == 'geometry'
+        run: exit 1
+      - name: Native editor and draft synchronization
+        if: always() && steps.native.outputs.reason == 'draft'
+        run: exit 1
