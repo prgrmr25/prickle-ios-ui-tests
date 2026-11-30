@@ -83,3 +83,60 @@ jobs:
       - name: Native editor and draft synchronization
         if: always() && steps.native.outputs.reason == 'draft'
         run: exit 1
+      - name: Application executable
+        if: always() && (steps.native.outputs.hostbinary == 'pass' || steps.native.outputs.hostbinary == 'fail')
+        run: test "${{ steps.native.outputs.hostbinary }}" = pass
+      - name: Game runtime executable
+        if: always() && (steps.native.outputs.runtimebinary == 'pass' || steps.native.outputs.runtimebinary == 'fail')
+        run: test "${{ steps.native.outputs.runtimebinary }}" = pass
+      - name: UI test runner executable
+        if: always() && (steps.native.outputs.runnerbinary == 'pass' || steps.native.outputs.runnerbinary == 'fail')
+        run: test "${{ steps.native.outputs.runnerbinary }}" = pass
+      - name: UI test module executable
+        if: always() && (steps.native.outputs.testbinary == 'pass' || steps.native.outputs.testbinary == 'fail')
+        run: test "${{ steps.native.outputs.testbinary }}" = pass
+      - name: Scripting backend startup
+        if: always() && steps.native.outputs.code_il2cpp == 'fail'
+        run: exit 1
+      - name: Required tool or generated file
+        if: always() && steps.native.outputs.code_missing_program == 'fail'
+        run: exit 1
+      - name: Architecture and entry points
+        if: always() && steps.native.outputs.code_entry == 'fail'
+        run: exit 1
+      - name: Build file access
+        if: always() && steps.native.outputs.code_permissions == 'fail'
+        run: exit 1
+      - name: Simulator system services
+        if: always() && steps.native.outputs.code_simdevice == 'fail'
+        run: exit 1
+      - name: Load the test module
+        if: always() && steps.native.outputs.code_runtime == 'fail'
+        run: exit 1
+      - name: Runner startup deadline
+        if: always() && steps.native.outputs.code_timeout == 'fail'
+        run: exit 1
+      - name: Application installation
+        if: always() && steps.native.outputs.code_install == 'fail'
+        run: exit 1
+      - name: Find the test bundle from the scheme
+        if: always() && steps.native.outputs.code_testplan == 'fail'
+        run: exit 1
+      - name: Verify simulator bundle signatures
+        if: always() && steps.native.outputs.code_signverify == 'fail'
+        run: exit 1
+      - name: Match library platform and architecture
+        if: always() && steps.native.outputs.code_bad_libraries == 'fail'
+        run: exit 1
+      - name: Compiler headers and modules
+        if: always() && steps.native.outputs.code_header == 'fail'
+        run: exit 1
+      - name: Build response and worker tools
+        if: always() && steps.native.outputs.code_response == 'fail'
+        run: exit 1
+      - name: Native source and SDK declarations
+        if: always() && steps.native.outputs.code_testobjc == 'fail'
+        run: exit 1
+      - name: Xcode build script execution
+        if: always() && steps.native.outputs.code_phase == 'fail'
+        run: exit 1

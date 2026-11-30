@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 from pathlib import Path, PurePosixPath
+import plistlib
 import re
 import shutil
 import subprocess
@@ -72,7 +73,8 @@ TESTS = {
     "blank": "testEmptyNameUsesProfile",
     "profile": "testChooseProfileName",
 }
-STAGES = ("fixture", "simulator", "compile", "launch", *TESTS)
+STAGES = ("fixture", "simulator", "hostbinary", "runtimebinary", "runnerbinary", "testbinary",
+          "compile", "launch", *TESTS)
 
 
 def read_text(path):
@@ -98,6 +100,18 @@ def test_verdicts(node, states):
         for value in node.values():
             if isinstance(value, (dict, list)):
                 test_verdicts(value, states)
+
+
+def has_binary(bundle):
+    try:
+        with (bundle / "Info.plist").open("rb") as data:
+            info = plistlib.load(data)
+        binary = bundle / info["CFBundleExecutable"]
+        with binary.open("rb") as data:
+            return data.read(4) in (bytes.fromhex("cffaedfe"), bytes.fromhex("feedfacf"),
+                                    bytes.fromhex("cafebabe"), bytes.fromhex("bebafeca"))
+    except (OSError, KeyError, ValueError, plistlib.InvalidFileException):
+        return False
 
 
 def summarize(root, env, states):
@@ -130,15 +144,43 @@ def summarize(root, env, states):
             states[key] = "pass"
     executed = any(states[k] != "skip" for k in TESTS)
     products = result / "derived" / "Build" / "Products"
-    built_runner = products.is_dir() and any(p.is_dir() for p in products.glob("*/*.app/PlugIns/*.xctest"))
-    states["compile"] = "pass" if executed or built_runner else "fail"
+    apps = list(products.glob("*/*.app"))
+    for stage, bundles in {
+        "hostbinary": [p for p in apps if not p.name.endswith("-Runner.app")],
+        "runnerbinary": [p for p in apps if p.name.endswith("-Runner.app")],
+        "runtimebinary": list(products.glob("*/UnityFramework.framework")) + list(products.glob("*/*.app/Frameworks/UnityFramework.framework")),
+        "testbinary": list(products.glob("*/*.app/PlugIns/*.xctest")) + list(products.glob("*/*.xctest")),
+    }.items():
+        states[stage] = "pass" if any(has_binary(p) for p in bundles) else "fail"
+    built = all(states[key]=="pass" for key in ("hostbinary","runtimebinary","runnerbinary","testbinary"))
+    states["compile"] = "pass" if executed or built else "fail"
     if not executed:
-        if built_runner:
+        if built:
             states["launch"] = "fail"
-        lower = (logs + summary).lower()
+        build_result = ""
+        if xcresult.is_dir():
+            issues = subprocess.run(["xcrun", "xcresulttool", "get", "build-results", "--path", str(xcresult)],
+                                    env=env, check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            build_result = issues.stdout.decode("utf-8", errors="replace")
+        lower = (logs + summary + build_result).lower()
         # Codes describe common public toolchain checks. Never copy compiler
         # output, filesystem paths or application identifiers into CI output.
         signatures = {
+            "il2cpp": ("il2cpp did not run", "failed to run il2cpp", "failed to load il2cpp", "il2cpp.exe not found"),
+            "missing_program": ("no such file or directory", "could not find executable", "could not find a part of the path", "a required executable could not be found"),
+            "entry": ("no suitable image found", "symbol not found", "missing required architecture","incompatible architecture","wrong architecture"),
+            "permissions": ("operation not permitted", "permission denied", "is not executable"),
+            "simdevice": ("core simulator service connection", "failed to boot", "no devices are booted", "coredeviceerror"),
+            "runtime": ("failed to load the test bundle", "could not load the test bundle", "library not loaded", "dlopen(", "could not be loaded because"),
+            "timeout": ("timed out", "time out", "watchdog", "test runner exited during launch", "operation never finished bootstrapping"),
+            "install": ("failed to install", "failed to load infoplist", "invalid bundle", "bundle identifier is missing", "no bundle url"),
+            "testplan": ("cannot test target", "could not find test host", "test target is not included", "could not be hosted","could not be found in the xctestrun file","no test bundle found","not built for testing"),
+            "signverify": ("unsealed contents present", "errsecinternalcomponent", "resource fork", "unsigned code", "requires a provisioning profile", "a valid provisioning profile", "signed resource has been added"),
+            "bad_libraries": ("cannot be linked directly", "invalid binary", "building for 'ios-simulator'", "building for ios simulator, but linking"),
+            "header": ("file not found", "module not found", "module map file"),
+            "response": ("response file", "responsefile", "tundra", "bee_backend"),
+            "testobjc": ("no visible @interface", "use of undeclared identifier", "call to undeclared", "incompatible type", "no known instance method", "does not have a member"),
+            "phase": ("phasescriptexecution failed", "script phase failed", "script returned non-zero"),
             "disk": ("no space left", "disk is full"),
             "destination": ("unable to find a destination", "could not find devices", "ineligible destinations"),
             "target": ("not configured for running", "not a member of", "not a test", "not a valid test"),
@@ -150,8 +192,7 @@ def summarize(root, env, states):
         }
         for group, needles in signatures.items():
             if any(text in lower for text in needles):
-                states["reason"] = group
-                break
+                states["code_"+group] = "fail"
         return
     # Fixed failure signatures come from this public XCTest source.
     lower = (logs + summary).lower()
