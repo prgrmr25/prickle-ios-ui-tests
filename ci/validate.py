@@ -136,9 +136,11 @@ def summarize(root, env, states):
     states["simulator"] = "pass" if stage or (result / "xcode-private.log").is_file() else "fail"
     if states["simulator"] != "pass":
         return
-    phase_progress = ("checking-toolchain","probing-compiler","building-game","installing-game","launching-game","building-test-target","running-native-tests","tests-ran")
-    if stage in phase_progress:
-        progress = phase_progress.index(stage)
+    phases = (("checking-toolchain",),("probing-compiler","probing-il2cpp","probing-compile","probing-bee"),
+              ("building-game",),("installing-game",),("launching-game",),("building-test-target",),
+              ("running-native-tests",),("tests-ran",))
+    progress = next((i for i, phases_at_i in enumerate(phases) if stage in phases_at_i),None)
+    if progress is not None:
         for index, key in enumerate(("toolchain", "compilerprobe", "appbuild", "appinstall", "applaunch", "harness")):
             if progress >= index:
                 states[key] = "pass" if progress > index else "fail"
@@ -175,7 +177,7 @@ def summarize(root, env, states):
         "runtimebinary": list(game_products.glob("*/UnityFramework.framework")) + list(game_products.glob("*/*.app/Frameworks/UnityFramework.framework")),
         "testbinary": list(test_products.glob("*/*.app/PlugIns/*.xctest")) + list(test_products.glob("*/*.xctest")),
     }.items():
-        if (stage in phase_progress and phase_progress.index(stage) < phase_progress.index("building-test-target")
+        if (progress is not None and progress < 5
                 and product in ("testbinary", "runnerbinary")):
             continue
         states[product] = "pass" if any(has_binary(p) for p in bundles) else "fail"
