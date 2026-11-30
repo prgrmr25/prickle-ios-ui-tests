@@ -69,6 +69,35 @@
     [self record:step passed:YES];
 }
 
+- (XCUIElement *)keyboardKey:(NSArray<NSString *> *)names exactCase:(BOOL)exactCase {
+    XCUIElement *keyboard = self.app.keyboards.firstMatch;
+    NSArray<XCUIElementQuery *> *queries = @[keyboard.keys, keyboard.buttons, [keyboard descendantsMatchingType:XCUIElementTypeAny]];
+    for (NSString *name in names) {
+        NSPredicate *matches = [NSPredicate predicateWithFormat:exactCase
+            ? @"identifier == %@ OR label == %@ OR value == %@"
+            : @"identifier ==[c] %@ OR label ==[c] %@ OR value ==[c] %@", name, name, name];
+        for (XCUIElementQuery *query in queries) {
+            XCUIElement *key = [query matchingPredicate:matches].firstMatch;
+            if (key.exists && key.hittable) return key;
+        }
+    }
+    return nil;
+}
+
+- (void)tapLetter:(NSString *)letter {
+    XCUIElement *key = [self keyboardKey:@[letter] exactCase:YES];
+    if (!key) {
+        XCUIElement *shift = [self keyboardKey:@[@"shift", @"shift key"] exactCase:NO];
+        [self record:@"shift_key" passed:shift != nil];
+        XCTAssertNotNil(shift, @"Expected the visible iOS Shift key");
+        [shift tap];
+        key = [self keyboardKey:@[letter] exactCase:YES];
+    }
+    [self record:@"letter_key" passed:key != nil];
+    XCTAssertNotNil(key, @"Expected a visible iOS letter key in the requested case");
+    [key tap];
+}
+
 - (void)replaceNameWith:(NSString *)name {
     [self tapDialogControl:@"input"];
     XCUIElement *keyboard = self.app.keyboards.firstMatch;
@@ -87,14 +116,29 @@
     [self record:@"geometry" passed:geometry];
     XCTAssertTrue(geometry, @"Both choices must stay above the software keyboard");
     [self record:@"delete_dispatch" passed:NO];
-    [self.app typeText:@"\b\b\b\b\b\b\b\b"];
+    XCUIElement *deleteKey = [self keyboardKey:@[@"delete", @"backspace", @"\b"] exactCase:NO];
+    [self record:@"delete_key" passed:deleteKey != nil];
+    XCTAssertNotNil(deleteKey, @"Expected a visible iOS Delete key");
+    for (NSUInteger i = 0; i < 6; i++) {
+        NSString *before = [self dialogState][@"draft"];
+        if ([before isEqual:@""]) break;
+        [deleteKey tap];
+        BOOL changed = [self waitForState:^BOOL(NSDictionary *s) { return ![s[@"draft"] isEqual:before]; } timeout:1];
+        if (!changed) break;
+    }
     [self record:@"delete_dispatch" passed:YES];
     BOOL cleared = [self waitForState:^BOOL(NSDictionary *s) { return [s[@"draft"] isEqual:@""]; } timeout:5];
     [self record:@"prefill_cleared" passed:cleared];
     XCTAssertTrue(cleared, @"Expected the native editor to clear the prefill");
     if (name.length > 0) {
         [self record:@"type_dispatch" passed:NO];
-        [self.app typeText:name];
+        for (NSUInteger i = 0; i < name.length; i++) {
+            [self tapLetter:[name substringWithRange:NSMakeRange(i,1)]];
+            NSString *prefix = [name substringToIndex:i+1];
+            BOOL updated = [self waitForState:^BOOL(NSDictionary *s) {return [s[@"draft"] isEqual:prefix];} timeout:3];
+            [self record:@"letter_updates" passed:updated];
+            XCTAssertTrue(updated, @"Expected the visible keyboard tap to update the draft");
+        }
         [self record:@"type_dispatch" passed:YES];
     }
     BOOL retained = [self waitForState:^BOOL(NSDictionary *s) {
@@ -130,7 +174,10 @@
 - (void)testReturnSubmitsName {
     [self replaceNameWith:@"Moss"];
     [self record:@"return_dispatch" passed:NO];
-    [self.app typeText:@"\n"];
+    XCUIElement *done = [self keyboardKey:@[@"Done", @"Return", @"\n"] exactCase:NO];
+    [self record:@"done_key" passed:done != nil];
+    XCTAssertNotNil(done, @"Expected a visible native Done or Return key");
+    [done tap];
     [self record:@"return_dispatch" passed:YES];
     [self expectOneCommit:@"custom" withName:@"Moss"];
 }
